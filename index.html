@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>本格 Web将棋</title>
+    <style>
+        :root { --board-color: #f5deb3; --square-border: #555; --sente-color: #000; --gote-color: #d32f2f; }
+        body { background-color: #f0e68c; display: flex; flex-direction: column; align-items: center; font-family: "Meiryo", sans-serif; margin: 0; padding: 20px; }
+        #status { font-size: 1.2rem; font-weight: bold; margin-bottom: 10px; }
+        #oute-msg { color: white; background: red; padding: 5px 20px; border-radius: 5px; margin-bottom: 10px; display: none; }
+        
+        .hand-container { width: 360px; background: #deb887; border: 2px solid #8b4513; padding: 5px; margin: 5px; border-radius: 5px; min-height: 40px; }
+        .hand-label { font-size: 12px; font-weight: bold; margin-bottom: 3px; }
+        .hand-pieces { display: flex; flex-wrap: wrap; gap: 4px; }
+        
+        .board { display: grid; grid-template-columns: repeat(9, 40px); background-color: var(--board-color); border: 2px solid #333; box-shadow: 0 4px 10px rgba(0,0,0,0.3); }
+        .square { width: 40px; height: 45px; border: 0.5px solid var(--square-border); display: flex; justify-content: center; align-items: center; font-size: 24px; font-weight: bold; cursor: pointer; position: relative; user-select: none; }
+        .square:hover { background-color: rgba(255, 235, 59, 0.5); }
+        .selected { background-color: #ffeb3b !important; }
+        
+        .piece { transition: transform 0.2s; }
+        .gote { transform: rotate(180deg); color: var(--gote-color); }
+        .sente { color: var(--sente-color); }
+        
+        .hand-piece { width: 34px; height: 34px; background: white; border: 1px solid #888; border-radius: 4px; display: flex; justify-content: center; align-items: center; cursor: pointer; font-size: 18px; }
+        .hand-piece.selected { border: 2px solid #fbc02d; background: #ffeb3b; }
+
+        .controls { margin-top: 20px; display: flex; gap: 10px; }
+        button { padding: 8px 16px; font-size: 14px; cursor: pointer; border-radius: 5px; border: none; background: #4caf50; color: white; font-weight: bold; }
+        button:disabled { background: #ccc; }
+        .btn-danger { background: #d32f2f; }
+    </style>
+</head>
+<body>
+
+    <div id="status">手番: ▲先手</div>
+    <div id="oute-msg">王手！</div>
+
+    <div class="hand-container" id="gote-hand-box" style="transform: rotate(180deg);">
+        <div class="hand-label">△後手 持駒</div>
+        <div id="gote-hands" class="hand-pieces"></div>
+    </div>
+
+    <div id="board" class="board"></div>
+
+    <div class="hand-container">
+        <div class="hand-label">▲先手 持駒</div>
+        <div id="sente-hands" class="hand-pieces"></div>
+    </div>
+
+    <div class="controls">
+        <button id="undo-btn" onclick="undo()">待った</button>
+        <button class="btn-danger" onclick="resetGame()">投了 (リセット)</button>
+    </div>
+
+    <script>
+        const PIECE_TYPES = {
+            '歩': { promoted: 'と', original: '歩' }, '香': { promoted: '成香', original: '香' },
+            '桂': { promoted: '成桂', original: '桂' }, '銀': { promoted: '成銀', original: '銀' },
+            '金': { promoted: null, original: '金' }, '角': { promoted: '馬', original: '角' },
+            '飛': { promoted: '龍', original: '飛' }, '王': { promoted: null, original: '王' },
+            'と': { promoted: null, original: '歩' }, '成香': { promoted: null, original: '香' },
+            '成桂': { promoted: null, original: '桂' }, '成銀': { promoted: null, original: '銀' },
+            '馬': { promoted: null, original: '角' }, '龍': { promoted: null, original: '飛' }
+        };
+
+        let board = [];
+        let turn = 'sente';
+        let selected = null; // {r, c, from: 'board'|'hand', piece, index}
+        let hands = { sente: [], gote: [] };
+        let history = [];
+
+        function initGame() {
+            board = Array(9).fill(null).map(() => Array(9).fill(null));
+            // 歩
+            for(let i=0; i<9; i++) {
+                board[2][i] = { type: '歩', player: 'gote' };
+                board[6][i] = { type: '歩', player: 'sente' };
+            }
+            // 主要な駒
+            const setup = ['香','桂','銀','金','王','金','銀','桂','香'];
+            setup.forEach((type, i) => {
+                board[0][i] = { type, player: 'gote' };
+                board[8][i] = { type, player: 'sente' };
+            });
+            board[1][1] = { type: '飛', player: 'gote' }; board[1][7] = { type: '角', player: 'gote' };
+            board[7][1] = { type: '角', player: 'sente' }; board[7][7] = { type: '飛', player: 'sente' };
+            
+            render();
+        }
+
+        function canMove(fromR, fromC, toR, toC, piece, currentBoard) {
+            const dr = toR - fromR;
+            const dc = toC - fromC;
+            const player = piece.player;
+            const forward = player === 'sente' ? -1 : 1;
+
+            if (currentBoard[toR][toC] && currentBoard[toR][toC].player === player) return false;
+
+            const goldMove = () => (Math.abs(dr) <= 1 && Math.abs(dc) <= 1) && !(dr === -forward && Math.abs(dc) === 1);
+
+            switch (piece.type) {
+                case '歩': return dc === 0 && dr === forward;
+                case '香': return dc === 0 && ((player === 'sente' && dr < 0) || (player === 'gote' && dr > 0)) && isPathClear(fromR, fromC, toR, toC, currentBoard);
+                case '桂': return Math.abs(dc) === 1 && dr === (forward * 2);
+                case '銀': return (dr === forward && Math.abs(dc) <= 1) || (dr === -forward && Math.abs(dc) === 1);
+                case '金': case 'と': case '成香': case '成桂': case '成銀': return goldMove();
+                case '王': return Math.abs(dr) <= 1 && Math.abs(dc) <= 1;
+                case '角': case '馬': 
+                    if (Math.abs(dr) === Math.abs(dc) && isPathClear(fromR, fromC, toR, toC, currentBoard)) return true;
+                    return piece.type === '馬' && Math.abs(dr) <= 1 && Math.abs(dc) <= 1;
+                case '飛': case '龍':
+                    if ((dr === 0 || dc === 0) && isPathClear(fromR, fromC, toR, toC, currentBoard)) return true;
+                    return piece.type === '龍' && Math.abs(dr) <= 1 && Math.abs(dc) <= 1;
+            }
+            return false;
+        }
+
+        function isPathClear(r1, c1, r2, c2, b) {
+            const dr = Math.sign(r2 - r1);
+            const dc = Math.sign(c2 - c1);
+            let r = r1 + dr, c = c1 + dc;
+            while (r !== r2 || c !== c2) {
+                if (b[r][c]) return false;
+                r += dr; c += dc;
+            }
+            return true;
+        }
+
+        function checkForOute(currentBoard, player) {
+            const opponent = player === 'sente' ? 'gote' : 'sente';
+            let kingPos = null;
+            for(let r=0; r<9; r++) for(let c=0; c<9; c++) {
+                if(currentBoard[r][c]?.type === '王' && currentBoard[r][c]?.player === opponent) kingPos = {r,c};
+            }
+            if(!kingPos) return false;
+            for(let r=0; r<9; r++) for(let c=0; c<9; c++) {
+                if(currentBoard[r][c]?.player === player && canMove(r, c, kingPos.r, kingPos.c, currentBoard[r][c], currentBoard)) return true;
+            }
+            return false;
+        }
+
+        function handleSquareClick(r, c) {
+            const target = board[r][c];
+            
+            // 持ち駒を打つ
+            if (selected?.from === 'hand') {
+                if (target) return;
+                if (selected.piece.type === '歩' && board.some(row => row[c]?.type === '歩' && row[c]?.player === turn)) {
+                    alert("二歩です！"); return;
+                }
+                executeMove(r, c, selected.piece, selected.piece.type, selected.index);
+                return;
+            }
+
+            // 盤上の駒選択
+            if (!selected) {
+                if (target && target.player === turn) selected = {r, c, from: 'board'};
+            } else {
+                if (target && target.player === turn) { selected = {r, c, from: 'board'}; render(); return; }
+                
+                const movingPiece = board[selected.r][selected.c];
+                if (canMove(selected.r, selected.c, r, c, movingPiece, board)) {
+                    if (target?.type === '王') {
+                        alert((turn === 'sente' ? '先手' : '後手') + "の勝ちです！");
+                        resetGame(); return;
+                    }
+                    
+                    // 成り判定
+                    const canPromote = PIECE_TYPES[movingPiece.type].promoted && 
+                                      ((turn === 'sente' && (r <= 2 || selected.r <= 2)) || 
+                                       (turn === 'gote' && (r >= 6 || selected.r >= 6)));
+                    
+                    if (canPromote && confirm("成りますか？")) {
+                        executeMove(r, c, movingPiece, PIECE_TYPES[movingPiece.type].promoted);
+                    } else {
+                        executeMove(r, c, movingPiece, movingPiece.type);
+                    }
+                } else {
+                    selected = null;
+                }
+            }
+            render();
+        }
+
+        function executeMove(toR, toC, piece, type, handIndex = null) {
+            history.push(JSON.parse(JSON.stringify({board, hands, turn})));
+            const target = board[toR][toC];
+            if (target) {
+                const originalType = PIECE_TYPES[target.type].original;
+                hands[turn].push({type: originalType, player: turn});
+            }
+            if (handIndex !== null) {
+                hands[turn].splice(handIndex, 1);
+            } else {
+                board[selected.r][selected.c] = null;
+            }
+            board[toR][toC] = {type, player: turn};
+            
+            const isOute = checkForOute(board, turn);
+            document.getElementById('oute-msg').style.display = isOute ? 'block' : 'none';
+            
+            turn = turn === 'sente' ? 'gote' : 'sente';
+            selected = null;
+            render();
+        }
+
+        function undo() {
+            if (history.length === 0) return;
+            const prev = history.pop();
+            board = prev.board; hands = prev.hands; turn = prev.turn;
+            selected = null;
+            document.getElementById('oute-msg').style.display = 'none';
+            render();
+        }
+
+        function render() {
+            const boardEl = document.getElementById('board');
+            boardEl.innerHTML = '';
+            for(let r=0; r<9; r++) for(let c=0; c<9; c++) {
+                const div = document.createElement('div');
+                div.className = `square ${selected?.r === r && selected?.c === c ? 'selected' : ''}`;
+                const p = board[r][c];
+                if(p) div.innerHTML = `<span class="piece ${p.player}">${p.type}</span>`;
+                div.onclick = () => handleSquareClick(r, c);
+                boardEl.appendChild(div);
+            }
+
+            document.getElementById('status').innerText = `手番: ${turn === 'sente' ? '▲ 先手' : '△ 後手'}`;
+            document.getElementById('undo-btn').disabled = history.length === 0;
+
+            const renderHandPieces = (player, elId) => {
+                const el = document.getElementById(elId);
+                el.innerHTML = '';
+                hands[player].forEach((p, i) => {
+                    const d = document.createElement('div');
+                    d.className = `hand-piece ${selected?.from === 'hand' && selected.index === i ? 'selected' : ''}`;
+                    d.innerText = p.type;
+                    d.onclick = (e) => {
+                        e.stopPropagation();
+                        if (turn === player) {
+                            selected = {from: 'hand', piece: p, index: i};
+                            render();
+                        }
+                    };
+                    el.appendChild(d);
+                });
+            };
+            renderHandPieces('sente', 'sente-hands');
+            renderHandPieces('gote', 'gote-hands');
+        }
+
+        function resetGame() { history = []; initGame(); }
+        initGame();
+    </script>
+</body>
+</html>
